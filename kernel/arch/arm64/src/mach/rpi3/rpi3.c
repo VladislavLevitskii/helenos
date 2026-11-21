@@ -67,8 +67,16 @@ static void rpi3_init(void)
 		cpu_halt();
 	}
 
+	char full_path[BUFFER_STRING_SIZE];
+	errno_t err = fdt_retrieve_alias("aux", full_path, BUFFER_STRING_SIZE);
+
+	if (err != EOK) {
+		printf("Unable to find alias aux! Halting.\n");
+		cpu_halt();
+	}
+
 	uintptr_t node;
-	errno_t err = fdt_find_node("/soc/aux@7e215000", &node);
+	err = fdt_find_node(full_path, &node);
 	if (err == EINVAL) {
 		printf("Invalid format of the device tree\n");
 		cpu_halt();
@@ -83,7 +91,7 @@ static void rpi3_init(void)
 		cpu_halt();
 	}
 
-	uint32_t aux_reg = BE2LE(*(uint32_t*)prop->data);
+	uint32_t aux_reg = BE2HOST(*(uint32_t*)prop->data);
 
 	const unsigned int uart_flags = PAGE_NOT_CACHEABLE | PAGE_READ | PAGE_WRITE | PAGE_KERNEL;
     rpi3_miniuart_virt_base = km_map(VIDEO_ADR2CPU_ADR(aux_reg), PAGE_SIZE, KM_NATURAL_ALIGNMENT, uart_flags);

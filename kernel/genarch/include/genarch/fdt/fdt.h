@@ -38,16 +38,11 @@
 
 #include <stdint.h>
 #include <byteorder.h>
-#include <stdint.h>
 #include <str.h>
 
-#define FDT_HEADER_MAGIC (0xd00dfeed)
-
 #define BUFFER_STRING_SIZE (256)
-#define MAX_DEPTH (32)
-#define TOKEN_SIZE (4)
 
-#define BE2LE(value) (uint32_t_byteorder_swap(value))
+#define BE2HOST(value) (uint32_t_be2host(value))
 
 // All of the fields are Big Endian
 typedef struct {
@@ -93,21 +88,21 @@ errno_t fdt_dump(void);
 /**
  * @brief Find node by a provided path
  * 
- * @param path Example paths: "/" (root), "/soc/gpio@7e200000/spi0-gpio35"
- * @param out_node Copies the pointer to
+ * @param path Example paths: "/" (root), "/soc/gpio@7e200000/spi0-gpio35", can be misaligned
+ * @param out_node Output pointer to store the found node address
  * @return errno_t 
  * EINVAL if fdt_pointer is uninitialized or tree is invalid
- * EOVERFLOW if the path is too long (than BUFFER_STRING_SIZE)
+ * EOVERFLOW if the path is longen than BUFFER_STRING_SIZE
  * EOK if successful
  * ENOENT if there is no such node
  */
 errno_t fdt_find_node(const char* path, uintptr_t* out_node);
 
 /**
- * @brief Get pointer on property section
+ * @brief Get pointer to a property section
  * 
  * @param node Pointer to the node structure
- * @param prop_name Property name to find
+ * @param prop_name Property name to find (string can be misaligned)
  * @return const fdt_prop_t* property
  */
 const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name);
@@ -116,12 +111,27 @@ const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name);
  * @brief Get the name of the property
  * 
  * For printing it is necessary to copy that string 
- * using std_cpy to some buffer.
+ * using str_cpy into a buffer.
  *
  * @param property Property
  * @return const char* In most cases misaligned pointer
  */
-const char* get_name_prop(const fdt_prop_t* property);
+const char* fdt_get_name_prop(const fdt_prop_t* property);
+
+/**
+ * @brief Searches the /aliases node for the given alias
+ * and copies the result into the buffer.
+ * 
+ * @param alias Alias to search for
+ * @param out_path Buffer to copy the string to
+ * @param buffer_size Size of the buffer
+ * @return errno_t 
+ * EOK if successful
+ * EINVAL if the result string is invalid or input parameters are invalid
+ * EOVERFLOW if the buffer size is too small
+ * ENOENT if the /aliases node or the alias does not exist
+ */
+errno_t fdt_retrieve_alias(const char* alias, char* out_path, size_t buffer_size);
 
 #endif
 

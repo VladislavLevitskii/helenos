@@ -50,17 +50,23 @@ typedef enum {
     FDT_END = 0x00000009
 } TOKEN_TYPE;
 
+#define FDT_HEADER_MAGIC (0xd00dfeed)
+
+#define MAX_DEPTH (32)
+#define TOKEN_SIZE (sizeof(uint32_t))
+
 // this pointer is set twice,
 // first in main after reading the bootinfo,
 // second in mapping to virtual address
 fdt_header_t* fdt_pointer = NULL;
 
+static bool fdt_initialized = false;
+
 /**
  * @brief Prints misaligned string byte by byte
  * 
  * Copies string to buffer with size: BUFFER_STRING_SIZE.
- * If the size of the string is bigger then str_cpy 
- * cuts it and terminates with \0
+ * If the string is longer, str_cpy truncates it and terminates with \0
  * 
  * @param string String to print
  */
@@ -92,7 +98,7 @@ static inline bool is_printable_ascii(char c) {
  * and the byte at index len - 1 is '\0'.
  * @return false Otherwise.
  */
-static bool is_printable_ascii_string(const char* string, size_t len) {
+static bool is_printable_ascii_string_list(const char* string, size_t len) {
 	if (len == 0) {
 		return false;
 	}
@@ -114,12 +120,12 @@ static bool is_printable_ascii_string(const char* string, size_t len) {
 /**
  * @brief Prints value of the property
  *
- * Heurestically guesses if the value if flag, string (string list) or just raw data.
+ * Heuristically guesses whether the value is a flag, string (string list) or just raw data.
  * 
- * @param address Pointer to the value of the property
+ * @param data Pointer to the data of the property
  * @param len Length of the property value
  */
-static void print_property_value(const uint8_t* data, int len) {
+static void print_property_value(const uint8_t* data, size_t len) {
     // flag
     if (len == 0) {
         printf("= (flag);\n");
@@ -127,11 +133,11 @@ static void print_property_value(const uint8_t* data, int len) {
     }
     
     // string or string list
-    if (is_printable_ascii_string((char*)data, len)) {
+    if (is_printable_ascii_string_list((char*)data, len)) {
         printf("= \"");
         
         // here we can't use print_misaligned_string because we need to transform '\0' to ','
-        for (int i = 0; i < len - 1; ++i) {
+        for (size_t i = 0; i < len - 1; ++i) {
             char c = data[i];
             
             if (c == '\0') {
@@ -147,7 +153,7 @@ static void print_property_value(const uint8_t* data, int len) {
 
     // raw data
     printf("= RAW DATA: ");
-    for (int i = 0; i < len; ++i) {
+    for (size_t i = 0; i < len; ++i) {
         printf("%02X ", data[i]);
     }
     printf(";\n");
@@ -160,11 +166,11 @@ static void print_property_value(const uint8_t* data, int len) {
  * 
  * @param path Array of the folders
  * @param depth Depth of the folders
- * @param out_buffer Buffer to copy
+ * @param out_buffer Buffer to copy into
  * @param buffer_size Buffer size
  * @return errno_t 
  * EOK if copying was successful, 
- * EOVERFLOW if copying was successful but buffer was to small to copy everything (still printable string)
+ * EOVERFLOW if copying was successful but buffer was too small to copy everything (still printable string)
  * EINVAL if the function was called with invalid parameters (practically unreachable)
  */
 static errno_t copy_path(const char** path, int depth, char* out_buffer, int buffer_size) {
@@ -215,18 +221,26 @@ static errno_t copy_path(const char** path, int depth, char* out_buffer, int buf
 	return EOK;
 }
 
-const char* get_name_prop(const fdt_prop_t* property) {
-	if (!fdt_pointer || !property) {
+const char* fdt_get_name_prop(const fdt_prop_t* property) {
+	if (!fdt_pointer || !property || !fdt_initialized) {
 		return NULL;
 	}
 
-	uintptr_t strings_addr = (uintptr_t)fdt_pointer + BE2LE(fdt_pointer->off_dt_strings);
-	uint32_t name_offset = BE2LE(property->nameoff);
+	uintptr_t strings_addr = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_strings);
+	uint32_t name_offset = BE2HOST(property->nameoff);
+
+	if (name_offset >= BE2HOST(fdt_pointer->size_dt_strings)) {
+		return NULL;
+	}
 
 	return (const char*)(strings_addr + name_offset);
 }
 
 errno_t fdt_init(void) {
+	if (fdt_initialized) {
+		return EOK;
+	}
+
 	if (!fdt_pointer) {
 		return EINVAL;
 	}
@@ -235,16 +249,18 @@ errno_t fdt_init(void) {
 
     // the first mapping
 	fdt_header_t* fdt_header_pointer = (fdt_header_t*)km_map((uintptr_t)fdt_pointer, sizeof(fdt_header_t), KM_NATURAL_ALIGNMENT, fdt_flags);
-	const uint32_t magic = BE2LE(fdt_header_pointer->magic);
+	const uint32_t magic = BE2HOST(fdt_header_pointer->magic);
 
 	if (magic != FDT_HEADER_MAGIC) {
 		return EINVAL;
 	}
 
-	const uint32_t fdt_size = BE2LE(fdt_header_pointer->totalsize);
+	const uint32_t fdt_size = BE2HOST(fdt_header_pointer->totalsize);
 
     // here is the second mapping
 	fdt_pointer = (fdt_header_t*)km_map((uintptr_t)fdt_pointer, fdt_size, KM_NATURAL_ALIGNMENT, fdt_flags);
+
+	fdt_initialized = true;
 	return EOK;
 }
 
@@ -254,16 +270,26 @@ errno_t fdt_dump(void) {
 		return EINVAL;
 	}
 
+	if (!fdt_initialized) {
+		printf("FDT pointer is not mapped. Use fdt_init().\n");
+		return EINVAL;
+	}
+
 	printf("Starting dumping...\n");
 
 	const char* path[MAX_DEPTH];
 
-	uintptr_t current_address = (uintptr_t)fdt_pointer + BE2LE(fdt_pointer->off_dt_struct);
+	uintptr_t current_address = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct);
+	uintptr_t end_structure_ptr = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct) + BE2HOST(fdt_pointer->size_dt_struct);
 
 	int depth = 0;
 
 	while (true) {
-		TOKEN_TYPE token = BE2LE(*(uint32_t*)current_address);
+		if (current_address + TOKEN_SIZE > end_structure_ptr) {
+			printf("Parsing loop jumped outside DT structure!\n");
+			return EINVAL;
+		}
+		TOKEN_TYPE token = BE2HOST(*(uint32_t*)current_address);
 		switch (token) {
 			case FDT_BEGIN_NODE:
                 {
@@ -312,13 +338,18 @@ errno_t fdt_dump(void) {
 					current_address += TOKEN_SIZE;
 					fdt_prop_t* current_property = (fdt_prop_t*)current_address;
 
-					const char* string_name = get_name_prop(current_property);
+					const char* string_name = fdt_get_name_prop(current_property);
+
+					if (!string_name) {
+						printf("Invalid property name!\n");
+						return EINVAL;
+					}
 
 					for (int j = 0; j < depth; ++j) printf("\t");
                     print_misaligned_string(string_name);
 					printf(":\n");
 
-					uint32_t len = BE2LE(current_property->len);
+					uint32_t len = BE2HOST(current_property->len);
 
                     for (int j = 0; j < depth + 1; ++j) printf("\t");
                     print_property_value(current_property->data, len);
@@ -352,7 +383,7 @@ errno_t fdt_dump(void) {
 }
 
 errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
-	if (!path || !out_node || !fdt_pointer) {
+	if (!path || !out_node || !fdt_pointer || !fdt_initialized) {
 		return EINVAL;
 	}
 
@@ -363,12 +394,17 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 	const char* current_path[MAX_DEPTH];
 	char current_path_buffer[BUFFER_STRING_SIZE];
 
-	uintptr_t current_address = (uintptr_t)fdt_pointer + BE2LE(fdt_pointer->off_dt_struct);
+	uintptr_t current_address = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct);
+	uintptr_t end_structure_ptr = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct) + BE2HOST(fdt_pointer->size_dt_struct);
 
 	int depth = 0;
 
 	while (true) {
-		TOKEN_TYPE token = BE2LE(*(uint32_t*)current_address);
+		if (current_address + TOKEN_SIZE > end_structure_ptr) {
+			return EINVAL;
+		}
+
+		TOKEN_TYPE token = BE2HOST(*(uint32_t*)current_address);
 		switch (token) {
 			case FDT_BEGIN_NODE:
                 {
@@ -387,8 +423,8 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 							return EOK;
 						}
 					} else if (err != EOVERFLOW) {
-						// the idea behind that is we might step across
-						// long path that we are not trying to find
+						// the idea behind that is we might encounter
+						// a long path that we are not trying to find
 						// so we don't want to return early
 						return err;
 					}
@@ -416,7 +452,7 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 				{
 					current_address += TOKEN_SIZE;
 					fdt_prop_t* current_property = (fdt_prop_t*)current_address;
-					uint32_t len = BE2LE(current_property->len);
+					uint32_t len = BE2HOST(current_property->len);
 					
 					current_address += sizeof(fdt_prop_t);
 					current_address += len;
@@ -446,11 +482,11 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 }
 
 const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
-	if (!node || !prop_name || !fdt_pointer) {
+	if (!node || !prop_name || !fdt_pointer || !fdt_initialized) {
 		return NULL;
 	}
 
-	if (BE2LE(*(uint32_t*)node) != FDT_BEGIN_NODE) {
+	if (BE2HOST(*(uint32_t*)node) != FDT_BEGIN_NODE) {
 		return NULL;
 	}
 
@@ -458,8 +494,14 @@ const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
 	node += str_size((char*)node) + 1;
 	node = ALIGN_UP(node, TOKEN_SIZE);
 
+	uintptr_t end_structure_ptr = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct) + BE2HOST(fdt_pointer->size_dt_struct);
+	
 	while (true) {
-		TOKEN_TYPE token = BE2LE(*(uint32_t*)node);
+		if (node + TOKEN_SIZE > end_structure_ptr) {
+			return NULL;
+		}
+
+		TOKEN_TYPE token = BE2HOST(*(uint32_t*)node);
 		switch (token) {
 			case FDT_NOP:
 				{
@@ -471,13 +513,17 @@ const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
 					node += TOKEN_SIZE;
 					const fdt_prop_t* current_property = (fdt_prop_t*)node;
 
-					const char* string_name = get_name_prop(current_property);
+					const char* string_name = fdt_get_name_prop(current_property);
+
+					if (!string_name) {
+						return NULL;
+					}
 
 					if (!str_cmp(string_name, prop_name)) {
 						return current_property;
 					}
 
-					uint32_t len = BE2LE(current_property->len);
+					uint32_t len = BE2HOST(current_property->len);
 					node += sizeof(fdt_prop_t);
 					node += len;
 					node = ALIGN_UP(node, TOKEN_SIZE);
@@ -490,6 +536,49 @@ const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
 				return NULL;
 		}
 	}
+}
+
+errno_t fdt_retrieve_alias(const char* alias, char* out_path, size_t buffer_size) {
+	if (!fdt_pointer || !fdt_initialized || !alias || !out_path) {
+		return EINVAL;
+	}
+
+	uintptr_t aliases_ptr;
+	errno_t err = fdt_find_node("/aliases", &aliases_ptr);
+
+	if (err != EOK) {
+		return err;
+	}
+
+	const fdt_prop_t* property = fdt_get_prop(aliases_ptr, alias);
+
+	if (!property) {
+		return ENOENT;
+	}
+	
+	uint32_t len = BE2HOST(property->len);
+
+	if (len == 0) {
+		return EINVAL;
+	}
+
+	for (uint32_t i = 0; i < len - 1; ++i) {
+		if (!is_printable_ascii(property->data[i])) {
+			return EINVAL;
+		}
+	}
+
+	if (property->data[len - 1] != '\0') {
+		return EINVAL;
+	}
+
+	if (buffer_size < len) {
+		return EOVERFLOW;
+	}
+
+	str_cpy(out_path, buffer_size, (const char*) property->data);
+
+	return EOK;
 }
 
 /** @}
