@@ -91,9 +91,9 @@ errno_t fdt_dump(void);
  * @param path Example paths: "/" (root), "/soc/gpio@7e200000/spi0-gpio35", can be misaligned
  * @param out_node Output pointer to store the found node address
  * @return errno_t 
+ * EOK on success (out_node points right after the FDT_BEGIN_NODE token)
  * EINVAL if fdt_pointer is uninitialized or tree is invalid
- * EOVERFLOW if the path is longen than BUFFER_STRING_SIZE
- * EOK if successful
+ * EOVERFLOW if the path is longer than BUFFER_STRING_SIZE
  * ENOENT if there is no such node
  */
 errno_t fdt_find_node(const char* path, uintptr_t* out_node);
@@ -132,6 +132,16 @@ const char* fdt_get_name_prop(const fdt_prop_t* property);
  * ENOENT if the /aliases node or the alias does not exist
  */
 errno_t fdt_retrieve_alias(const char* alias, char* out_path, size_t buffer_size);
+
+/**
+ * @brief Find parent node.
+ * 
+ * If the node is the root, it will return itself.
+ *
+ * @param node Pointer to the child node
+ * @return uintptr_t Pointer to the parent node. 0 if invalid.
+ */
+uintptr_t fdt_get_parent(uintptr_t node);
 
 #endif
 

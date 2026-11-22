@@ -221,6 +221,97 @@ static errno_t copy_path(const char** path, int depth, char* out_buffer, int buf
 	return EOK;
 }
 
+static uintptr_t skip_property(uintptr_t current_address) {
+	current_address += TOKEN_SIZE;
+	fdt_prop_t* current_property = (fdt_prop_t*)current_address;
+	uint32_t len = BE2HOST(current_property->len);
+	
+	current_address += sizeof(fdt_prop_t);
+	current_address += len;
+	current_address = ALIGN_UP(current_address, TOKEN_SIZE);
+	return current_address;
+}
+
+static uintptr_t skip_node_name(uintptr_t current_address) {
+	current_address += TOKEN_SIZE;
+	const char* raw_unit_name = (char*)current_address;
+	current_address += str_size(raw_unit_name) + 1;
+	current_address = ALIGN_UP(current_address, TOKEN_SIZE);
+	return current_address;
+}
+
+uintptr_t fdt_get_parent(uintptr_t node) {
+	if (!fdt_pointer || !fdt_initialized || !node) {
+		return 0;
+	}
+
+	uintptr_t current_path[MAX_DEPTH];
+
+	uintptr_t current_address = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct);
+	uintptr_t end_structure_ptr = current_address + BE2HOST(fdt_pointer->size_dt_struct);
+
+	int depth = 0;
+
+	while (true) {
+		if (current_address + TOKEN_SIZE > end_structure_ptr) {
+			return 0;
+		}
+
+		TOKEN_TYPE token = BE2HOST(*(uint32_t*)current_address);
+		switch (token) {
+			case FDT_BEGIN_NODE:
+                {
+					if (depth >= MAX_DEPTH) {
+                        return 0;
+                    }
+					uintptr_t current_node = current_address + TOKEN_SIZE;
+
+					if (current_node == node) {
+						if (depth == 0) {
+							return node;
+						}
+						return current_path[depth - 1];
+					}
+
+					current_path[depth] = current_node;
+
+					current_address = skip_node_name(current_address);
+					depth++;
+					break;
+				}
+			case FDT_END_NODE:
+				{
+					if (depth <= 0) {
+						return 0;
+					}
+
+					current_address += TOKEN_SIZE;
+					depth--;
+					current_path[depth] = 0;
+					break;
+				}
+			case FDT_PROP:
+				{
+					current_address = skip_property(current_address);
+				}
+				break;
+			case FDT_NOP:
+				{
+					current_address += TOKEN_SIZE;
+                    continue;
+				}
+			case FDT_END: 
+            default:
+				{
+					return 0;
+				}
+		}
+
+	}
+
+	return 0;
+}
+
 const char* fdt_get_name_prop(const fdt_prop_t* property) {
 	if (!fdt_pointer || !property || !fdt_initialized) {
 		return NULL;
@@ -280,7 +371,7 @@ errno_t fdt_dump(void) {
 	const char* path[MAX_DEPTH];
 
 	uintptr_t current_address = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct);
-	uintptr_t end_structure_ptr = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct) + BE2HOST(fdt_pointer->size_dt_struct);
+	uintptr_t end_structure_ptr = current_address + BE2HOST(fdt_pointer->size_dt_struct);
 
 	int depth = 0;
 
@@ -312,9 +403,7 @@ errno_t fdt_dump(void) {
 					
 					printf("%s {\n", path_name);
 					
-					current_address += TOKEN_SIZE;
-					current_address += str_size(raw_unit_name) + 1;
-					current_address = ALIGN_UP(current_address, TOKEN_SIZE);
+					current_address = skip_node_name(current_address);
 
 					depth++;
 
@@ -335,8 +424,7 @@ errno_t fdt_dump(void) {
 				}
 			case FDT_PROP:
 				{	
-					current_address += TOKEN_SIZE;
-					fdt_prop_t* current_property = (fdt_prop_t*)current_address;
+					fdt_prop_t* current_property = (fdt_prop_t*)(current_address + TOKEN_SIZE);
 
 					const char* string_name = fdt_get_name_prop(current_property);
 
@@ -354,9 +442,7 @@ errno_t fdt_dump(void) {
                     for (int j = 0; j < depth + 1; ++j) printf("\t");
                     print_property_value(current_property->data, len);
 					
-					current_address += sizeof(fdt_prop_t);
-					current_address += len;
-					current_address = ALIGN_UP(current_address, TOKEN_SIZE);
+					current_address = skip_property(current_address);
 				}
 				break;
 			case FDT_NOP:
@@ -395,7 +481,7 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 	char current_path_buffer[BUFFER_STRING_SIZE];
 
 	uintptr_t current_address = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct);
-	uintptr_t end_structure_ptr = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct) + BE2HOST(fdt_pointer->size_dt_struct);
+	uintptr_t end_structure_ptr = current_address + BE2HOST(fdt_pointer->size_dt_struct);
 
 	int depth = 0;
 
@@ -419,7 +505,7 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 
 					if (err == EOK) {
 						if (!str_cmp(path, current_path_buffer)) {
-							*out_node = current_address;
+							*out_node = current_address + TOKEN_SIZE;
 							return EOK;
 						}
 					} else if (err != EOVERFLOW) {
@@ -429,9 +515,7 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 						return err;
 					}
 
-					current_address += TOKEN_SIZE;
-					current_address += str_size(raw_unit_name) + 1;
-					current_address = ALIGN_UP(current_address, TOKEN_SIZE);
+					current_address = skip_node_name(current_address);
 
 					depth++;
 
@@ -450,13 +534,7 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 				}
 			case FDT_PROP:
 				{
-					current_address += TOKEN_SIZE;
-					fdt_prop_t* current_property = (fdt_prop_t*)current_address;
-					uint32_t len = BE2HOST(current_property->len);
-					
-					current_address += sizeof(fdt_prop_t);
-					current_address += len;
-					current_address = ALIGN_UP(current_address, TOKEN_SIZE);
+					current_address = skip_property(current_address);
 				}
 				break;
 			case FDT_NOP:
@@ -486,11 +564,10 @@ const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
 		return NULL;
 	}
 
-	if (BE2HOST(*(uint32_t*)node) != FDT_BEGIN_NODE) {
+	if (BE2HOST(*(uint32_t*)node - TOKEN_SIZE) != FDT_BEGIN_NODE) {
 		return NULL;
 	}
 
-	node += TOKEN_SIZE;
 	node += str_size((char*)node) + 1;
 	node = ALIGN_UP(node, TOKEN_SIZE);
 
@@ -510,23 +587,19 @@ const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
 				}
 			case FDT_PROP:
 				{
-					node += TOKEN_SIZE;
-					const fdt_prop_t* current_property = (fdt_prop_t*)node;
-
+					const fdt_prop_t* current_property = (fdt_prop_t*)(node + TOKEN_SIZE);
+					
 					const char* string_name = fdt_get_name_prop(current_property);
-
+					
 					if (!string_name) {
 						return NULL;
 					}
-
+					
 					if (!str_cmp(string_name, prop_name)) {
 						return current_property;
 					}
-
-					uint32_t len = BE2HOST(current_property->len);
-					node += sizeof(fdt_prop_t);
-					node += len;
-					node = ALIGN_UP(node, TOKEN_SIZE);
+					
+					node = skip_property(node);
 					break;
 				}
 			case FDT_END:
