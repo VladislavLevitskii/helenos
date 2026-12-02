@@ -55,6 +55,9 @@ typedef enum {
 #define MAX_DEPTH (32)
 #define TOKEN_SIZE (sizeof(uint32_t))
 
+#define DEFAULT_ADDRESS_CELLS (2)
+#define DEFAULT_SIZE_CELLS (1)
+
 // this pointer is set twice,
 // first in main after reading the bootinfo,
 // second in mapping to virtual address
@@ -564,7 +567,7 @@ const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
 		return NULL;
 	}
 
-	if (BE2HOST(*(uint32_t*)node - TOKEN_SIZE) != FDT_BEGIN_NODE) {
+	if (BE2HOST(*(uint32_t*)(node - TOKEN_SIZE)) != FDT_BEGIN_NODE) {
 		return NULL;
 	}
 
@@ -651,6 +654,147 @@ errno_t fdt_retrieve_alias(const char* alias, char* out_path, size_t buffer_size
 
 	str_cpy(out_path, buffer_size, (const char*) property->data);
 
+	return EOK;
+}
+
+uint32_t fdt_get_address_cells(const uintptr_t node) {
+	const fdt_prop_t* address_cells_prop = fdt_get_prop(node, "#address-cells");
+
+	if (!address_cells_prop) {
+		return DEFAULT_ADDRESS_CELLS;
+	}
+
+	if (BE2HOST(address_cells_prop->len) != sizeof(uint32_t)) {
+		return 0;
+	}
+
+	return BE2HOST(*(uint32_t*)(address_cells_prop->data));
+}
+
+uint32_t fdt_get_size_cells(const uintptr_t node) {
+	const fdt_prop_t* size_cells_prop = fdt_get_prop(node, "#size-cells");
+
+	if (!size_cells_prop) {
+		return DEFAULT_SIZE_CELLS;
+	}
+
+	if (BE2HOST(size_cells_prop->len) != sizeof(uint32_t)) {
+		return 0;
+	}
+	
+	return BE2HOST(*(uint32_t*)(size_cells_prop->data));
+}
+
+/**
+ * @brief Return value of the cell(s) and convert it using BE2HOST
+ * 
+ * @param pair Pointer to the pair
+ * @param number_cells 1 or 2
+ * @return size_t Return value of the cells
+ */
+static uint64_t read_cells(uintptr_t pair, uint32_t number_cells) {
+	uint64_t result = 0;
+	for (uint32_t i = 0; i < number_cells; i++) {
+		result <<= CELL_SIZE * 8;
+		result |= BE2HOST(*((uint32_t*)pair + i));
+	}
+	return result;
+}
+
+errno_t fdt_get_reg(uintptr_t node, size_t index, uintptr_t* address, size_t* size) {
+	if (!address || !size) {
+		return EINVAL;
+	}
+
+	uintptr_t parent_node = fdt_get_parent(node);
+	if (!parent_node) {
+		return EINVAL;
+	}
+
+	uint32_t address_cells_parent = fdt_get_address_cells(parent_node);
+	uint32_t size_cells_parent = fdt_get_size_cells(parent_node);
+	if (!address_cells_parent || !size_cells_parent) {
+		return EINVAL;
+	}
+
+	const fdt_prop_t *reg_prop = fdt_get_prop(node, "reg");
+	if (!reg_prop) {
+		return ENOENT;
+	}
+
+	size_t reg_len = BE2HOST(reg_prop->len);
+	size_t reg_pair_size = CELL_SIZE * (address_cells_parent + size_cells_parent);
+	if (reg_len == 0 || reg_len % reg_pair_size != 0) {
+		return EINVAL;
+	}
+
+	if (index >= reg_len / reg_pair_size) {
+		return ENOENT;
+	}
+
+	uintptr_t result_pair = (uintptr_t)reg_prop->data + index * reg_pair_size;
+	uint64_t result_address = read_cells(result_pair, address_cells_parent);
+	uint64_t result_size = read_cells(result_pair + (address_cells_parent * CELL_SIZE), size_cells_parent);
+
+	while (true) {
+		uintptr_t grandparent_node = fdt_get_parent(parent_node);
+		if (!grandparent_node) {
+			return EINVAL;
+		}
+
+		// parent node is now root and it doesn't have any ranges (1:1 mapping)
+		if (grandparent_node == parent_node) {
+			break;
+		}
+
+		const fdt_prop_t *parent_ranges_prop = fdt_get_prop(parent_node, "ranges");
+		if (!parent_ranges_prop) {
+			return ENOENT;
+		}
+
+		size_t ranges_size = BE2HOST(parent_ranges_prop->len);
+		if (ranges_size > 0) {
+			address_cells_parent = fdt_get_address_cells(parent_node);
+			size_cells_parent = fdt_get_size_cells(parent_node);
+			uint32_t address_cells_grandparent = fdt_get_address_cells(grandparent_node);
+			if (!address_cells_parent || !size_cells_parent || !address_cells_grandparent) {
+				return EINVAL;
+			}
+
+			size_t ranges_triplet_size = CELL_SIZE * (address_cells_parent + address_cells_grandparent + size_cells_parent);
+			if (ranges_size % ranges_triplet_size != 0) {
+				return EINVAL;
+			}
+
+			size_t number_ranges_triplets = ranges_size / ranges_triplet_size;
+			uintptr_t result_triplet = (uintptr_t)parent_ranges_prop->data;
+			bool matched = false;
+
+			for (size_t i = 0; i < number_ranges_triplets; ++i) {
+				uint64_t child_address = read_cells(result_triplet, address_cells_parent);
+				uint64_t parent_address = read_cells(result_triplet + (address_cells_parent * CELL_SIZE), address_cells_grandparent);
+				uint64_t length = read_cells(result_triplet + ((address_cells_parent + address_cells_grandparent) * CELL_SIZE), size_cells_parent);
+
+				if (result_address >= child_address && result_size <= length &&
+				    (result_address - child_address) <= length - result_size) {
+					result_address = parent_address + (result_address - child_address);
+					matched = true;
+					break;
+				}
+
+				result_triplet += ranges_triplet_size;
+			}
+
+			if (!matched) {
+				return ENOENT;
+			}
+		}
+
+		parent_node = grandparent_node;
+	}
+
+	*address = (uintptr_t)result_address;
+	*size = (size_t)result_size;
 	return EOK;
 }
 

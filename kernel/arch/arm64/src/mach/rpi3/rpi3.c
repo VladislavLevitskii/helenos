@@ -34,7 +34,6 @@
  */
 
 
-#include "arch/asm.h"
 #include <arch/mach/rpi3/rpi3.h>
 #include <genarch/drivers/pl011/pl011.h>
 #include <genarch/drivers/bcm2835/irc.h>
@@ -47,8 +46,7 @@
 
 #define BIT(n) (1U << (n))
 
-#define AUX_MU_IO_OFFSET  0x40 
-#define AUX_MU_LSR_OFFSET 0x54
+#define AUX_MU_LSR_OFFSET 0x14
 
 #define VIDEO_ADR2CPU_ADR(n) ((n) - 0x3F000000)
 
@@ -59,42 +57,76 @@ static uintptr_t rpi3_miniuart_virt_base = 0;
 // } raspi;
 
 
+static uintptr_t get_aux_reg() {
+	uintptr_t node;
+	errno_t err = fdt_find_node("/chosen", &node);
+	if (err != EOK) {
+		return 0;
+	}
+
+	const fdt_prop_t* prop = fdt_get_prop(node, "stdout-path");
+	if (prop == NULL) {
+		return 0;
+	}
+
+	const size_t prop_len = BE2HOST(prop->len);
+	const char* stdout_path = (const char*)prop->data;
+
+	char name_node[BUFFER_STRING_SIZE];
+
+	int buffer_size = BUFFER_STRING_SIZE;
+	size_t i = 0;
+	while (buffer_size - 1 > 0 && i < prop_len && stdout_path[i] != '\0' && stdout_path[i] != ':') {
+		name_node[i] = stdout_path[i];
+		i++;
+		buffer_size--;
+	}
+	name_node[i] = '\0';
+
+	// we don't know if name_node is alias or not
+	if (name_node[0] == '/') {
+		// it is not
+		errno_t err = fdt_find_node(name_node, &node);
+		if (err != EOK) {
+			return 0;
+		}
+
+	} else {
+		errno_t err = fdt_retrieve_alias(name_node, name_node, BUFFER_STRING_SIZE);
+		if (err != EOK) {
+			return 0;
+		}
+
+		err = fdt_find_node(name_node, &node);
+		if (err != EOK) {
+			return 0;
+		}
+	}
+
+	uintptr_t address = 0;
+	size_t size = 0;
+	err = fdt_get_reg(node, 0, &address, &size);
+	if (size == 0) {
+		return 0;
+	}
+	return address;
+}
+
 /** Initialize the RPi 3 platform. */
 static void rpi3_init(void)
 {	
 	if (fdt_init() != EOK) {
-		printf("Unable to process FDT! Halting.\n");
-		cpu_halt();
+		return;
 	}
-
-	char full_path[BUFFER_STRING_SIZE];
-	errno_t err = fdt_retrieve_alias("aux", full_path, BUFFER_STRING_SIZE);
-
-	if (err != EOK) {
-		printf("Unable to find alias aux! Halting.\n");
-		cpu_halt();
+	
+	uint32_t aux_reg = get_aux_reg();
+	if (aux_reg == 0) {
+		return;
 	}
-
-	uintptr_t node;
-	err = fdt_find_node(full_path, &node);
-	if (err == EINVAL) {
-		printf("Invalid format of the device tree\n");
-		cpu_halt();
-	} else if (err == ENOENT) {
-		printf("No such node\n");
-		cpu_halt();
-	}
-
-	const fdt_prop_t* prop = fdt_get_prop(node, "reg");
-	if (prop == NULL) {
-		printf("There is no such property!\n");
-		cpu_halt();
-	}
-
-	uint32_t aux_reg = BE2HOST(*(uint32_t*)prop->data);
 
 	const unsigned int uart_flags = PAGE_NOT_CACHEABLE | PAGE_READ | PAGE_WRITE | PAGE_KERNEL;
-    rpi3_miniuart_virt_base = km_map(VIDEO_ADR2CPU_ADR(aux_reg), PAGE_SIZE, KM_NATURAL_ALIGNMENT, uart_flags);
+	rpi3_miniuart_virt_base = km_map(aux_reg, PAGE_SIZE, KM_NATURAL_ALIGNMENT, uart_flags);
+	printf("TOTAL SUCCESS!\n");
 }
 
 /** Handle interrupts for the RPi3 platform. */
@@ -143,7 +175,7 @@ static void rpi3_early_uart_output(char32_t c)
         return;
     }
 
-	volatile uint32_t *uart_data = (volatile uint32_t *)(rpi3_miniuart_virt_base + AUX_MU_IO_OFFSET);
+	volatile uint32_t *uart_data = (volatile uint32_t *)(rpi3_miniuart_virt_base);
 	volatile uint32_t *uart_status = (volatile uint32_t *)(rpi3_miniuart_virt_base + AUX_MU_LSR_OFFSET);
 
 	while ((*uart_status & BIT(5)) == 0) {

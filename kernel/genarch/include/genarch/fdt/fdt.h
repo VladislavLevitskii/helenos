@@ -41,8 +41,8 @@
 #include <str.h>
 
 #define BUFFER_STRING_SIZE (256)
-
 #define BE2HOST(value) (uint32_t_be2host(value))
+#define CELL_SIZE (sizeof(uint32_t))
 
 // All of the fields are Big Endian
 typedef struct {
@@ -139,9 +139,49 @@ errno_t fdt_retrieve_alias(const char* alias, char* out_path, size_t buffer_size
  * If the node is the root, it will return itself.
  *
  * @param node Pointer to the child node
- * @return uintptr_t Pointer to the parent node. 0 if invalid.
+ * @return uintptr_t Pointer to the parent node, right after the token. 
+ * 0 if invalid.
  */
 uintptr_t fdt_get_parent(uintptr_t node);
+
+/**
+ * @brief Retrieves #address-cells from the node.
+ * 
+ * @param node Node
+ * @return uint32_t 
+ * #address-cells if the node has a property named #address-cells
+ * DEFAULT_ADDRESS_CELLS if the is no such property (still valid fdt)
+ * 0 if there is such property but it has a different size than uint32_t
+ */
+uint32_t fdt_get_address_cells(const uintptr_t node);
+
+/**
+ * @brief Retrieves #size-cells from the node.
+ * 
+ * @param node Node
+ * @return uint32_t 
+ * #size-cells if the node has a property named #size-cells
+ * DEFAULT_SIZE_CELLS if the is no such property (still valid fdt)
+ * 0 if there is such property but it has a different size than uint32_t
+ */
+uint32_t fdt_get_size_cells(const uintptr_t node);
+
+/**
+ * @brief Get the translated CPU physical address and size of a reg entry.
+ *
+ * Searches for the reg entry of the node and uses predecessors to
+ * calculate the physical address.
+ * 
+ * @param node Pointer to the node containing the reg property
+ * @param index Zero-based index of the (address, size) entry in reg.
+ * @param address Output pointer for the translated physical address.
+ * @param size Output pointer for the region size in bytes.
+ * @return errno_t 
+ * EOK on success, 
+ * ENOENT if reg, index, or a matching ranges entry is missing, 
+ * EINVAL on invalid parameters or malformed FDT data.
+ */
+errno_t fdt_get_reg(uintptr_t node, size_t index, uintptr_t* address, size_t* size);
 
 #endif
 
