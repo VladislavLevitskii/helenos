@@ -243,12 +243,12 @@ static uintptr_t skip_node_name(uintptr_t current_address) {
 	return current_address;
 }
 
-uintptr_t fdt_get_parent(uintptr_t node) {
-	if (!fdt_pointer || !fdt_initialized || !node) {
-		return 0;
+fdt_node_t fdt_get_parent(fdt_node_t node) {
+	if (!fdt_pointer || !fdt_initialized || !node.addr) {
+		return (fdt_node_t){0};
 	}
 
-	uintptr_t current_path[MAX_DEPTH];
+	fdt_node_t current_path[MAX_DEPTH];
 
 	uintptr_t current_address = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct);
 	uintptr_t end_structure_ptr = current_address + BE2HOST(fdt_pointer->size_dt_struct);
@@ -257,7 +257,7 @@ uintptr_t fdt_get_parent(uintptr_t node) {
 
 	while (true) {
 		if (current_address + TOKEN_SIZE > end_structure_ptr) {
-			return 0;
+			return (fdt_node_t){0};
 		}
 
 		TOKEN_TYPE token = BE2HOST(*(uint32_t*)current_address);
@@ -265,11 +265,11 @@ uintptr_t fdt_get_parent(uintptr_t node) {
 			case FDT_BEGIN_NODE:
                 {
 					if (depth >= MAX_DEPTH) {
-                        return 0;
+                        return (fdt_node_t){0};
                     }
-					uintptr_t current_node = current_address + TOKEN_SIZE;
+					fdt_node_t current_node = {current_address + TOKEN_SIZE};
 
-					if (current_node == node) {
+					if (current_node.addr == node.addr) {
 						if (depth == 0) {
 							return node;
 						}
@@ -285,12 +285,12 @@ uintptr_t fdt_get_parent(uintptr_t node) {
 			case FDT_END_NODE:
 				{
 					if (depth <= 0) {
-						return 0;
+						return (fdt_node_t){0};
 					}
 
 					current_address += TOKEN_SIZE;
 					depth--;
-					current_path[depth] = 0;
+					current_path[depth] = (fdt_node_t){0};
 					break;
 				}
 			case FDT_PROP:
@@ -306,13 +306,13 @@ uintptr_t fdt_get_parent(uintptr_t node) {
 			case FDT_END: 
             default:
 				{
-					return 0;
+					return (fdt_node_t){0};
 				}
 		}
 
 	}
 
-	return 0;
+	return (fdt_node_t){0};
 }
 
 const char* fdt_get_name_prop(const fdt_prop_t* property) {
@@ -471,7 +471,7 @@ errno_t fdt_dump(void) {
 	return EINVAL;
 }
 
-errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
+errno_t fdt_find_node(const char* path, fdt_node_t* out_node) {
 	if (!path || !out_node || !fdt_pointer || !fdt_initialized) {
 		return EINVAL;
 	}
@@ -508,7 +508,7 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 
 					if (err == EOK) {
 						if (!str_cmp(path, current_path_buffer)) {
-							*out_node = current_address + TOKEN_SIZE;
+							*out_node = (fdt_node_t){current_address + TOKEN_SIZE};
 							return EOK;
 						}
 					} else if (err != EOVERFLOW) {
@@ -562,39 +562,44 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node) {
 	return EINVAL;
 }
 
-const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
-	if (!node || !prop_name || !fdt_pointer || !fdt_initialized) {
+const fdt_prop_t* fdt_get_prop(fdt_node_t node, const char* prop_name) {
+	if (!node.addr || !prop_name || !fdt_pointer || !fdt_initialized) {
 		return NULL;
 	}
 
-	if (BE2HOST(*(uint32_t*)(node - TOKEN_SIZE)) != FDT_BEGIN_NODE) {
+	if (BE2HOST(*(uint32_t*)(node.addr - TOKEN_SIZE)) != FDT_BEGIN_NODE) {
+		printf("1\n");
 		return NULL;
 	}
 
-	node += str_size((char*)node) + 1;
-	node = ALIGN_UP(node, TOKEN_SIZE);
+	node.addr += str_size((char*)(node.addr)) + 1;
+	node.addr = ALIGN_UP(node.addr, TOKEN_SIZE);
 
 	uintptr_t end_structure_ptr = (uintptr_t)fdt_pointer + BE2HOST(fdt_pointer->off_dt_struct) + BE2HOST(fdt_pointer->size_dt_struct);
 	
 	while (true) {
-		if (node + TOKEN_SIZE > end_structure_ptr) {
+		if (node.addr + TOKEN_SIZE > end_structure_ptr) {
+			printf("2\n");
+
 			return NULL;
 		}
 
-		TOKEN_TYPE token = BE2HOST(*(uint32_t*)node);
+		TOKEN_TYPE token = BE2HOST(*(uint32_t*)node.addr);
 		switch (token) {
 			case FDT_NOP:
 				{
-					node += TOKEN_SIZE;
+					node.addr += TOKEN_SIZE;
 					break;
 				}
 			case FDT_PROP:
 				{
-					const fdt_prop_t* current_property = (fdt_prop_t*)(node + TOKEN_SIZE);
+					const fdt_prop_t* current_property = (fdt_prop_t*)(node.addr + TOKEN_SIZE);
 					
 					const char* string_name = fdt_get_name_prop(current_property);
 					
 					if (!string_name) {
+						printf("3\n");
+
 						return NULL;
 					}
 					
@@ -602,13 +607,15 @@ const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name) {
 						return current_property;
 					}
 					
-					node = skip_property(node);
+					node.addr = skip_property(node.addr);
 					break;
 				}
 			case FDT_END:
 			case FDT_BEGIN_NODE:
 			case FDT_END_NODE:
 			default:
+				printf("4\n");
+				
 				return NULL;
 		}
 	}
@@ -619,14 +626,14 @@ errno_t fdt_retrieve_alias(const char* alias, char* out_path, size_t buffer_size
 		return EINVAL;
 	}
 
-	uintptr_t aliases_ptr;
-	errno_t err = fdt_find_node("/aliases", &aliases_ptr);
+	fdt_node_t aliases_node;
+	errno_t err = fdt_find_node("/aliases", &aliases_node);
 
 	if (err != EOK) {
 		return err;
 	}
 
-	const fdt_prop_t* property = fdt_get_prop(aliases_ptr, alias);
+	const fdt_prop_t* property = fdt_get_prop(aliases_node, alias);
 
 	if (!property) {
 		return ENOENT;
@@ -657,7 +664,7 @@ errno_t fdt_retrieve_alias(const char* alias, char* out_path, size_t buffer_size
 	return EOK;
 }
 
-uint32_t fdt_get_address_cells(const uintptr_t node) {
+uint32_t fdt_get_address_cells(const fdt_node_t node) {
 	const fdt_prop_t* address_cells_prop = fdt_get_prop(node, "#address-cells");
 
 	if (!address_cells_prop) {
@@ -671,7 +678,7 @@ uint32_t fdt_get_address_cells(const uintptr_t node) {
 	return BE2HOST(*(uint32_t*)(address_cells_prop->data));
 }
 
-uint32_t fdt_get_size_cells(const uintptr_t node) {
+uint32_t fdt_get_size_cells(const fdt_node_t node) {
 	const fdt_prop_t* size_cells_prop = fdt_get_prop(node, "#size-cells");
 
 	if (!size_cells_prop) {
@@ -701,13 +708,13 @@ static uint64_t read_cells(uintptr_t pair, uint32_t number_cells) {
 	return result;
 }
 
-errno_t fdt_get_reg(uintptr_t node, size_t index, uintptr_t* address, size_t* size) {
+errno_t fdt_get_reg(fdt_node_t node, size_t index, uintptr_t* address, size_t* size) {
 	if (!address || !size) {
 		return EINVAL;
 	}
 
-	uintptr_t parent_node = fdt_get_parent(node);
-	if (!parent_node) {
+	fdt_node_t parent_node = fdt_get_parent(node);
+	if (!parent_node.addr) {
 		return EINVAL;
 	}
 
@@ -737,13 +744,13 @@ errno_t fdt_get_reg(uintptr_t node, size_t index, uintptr_t* address, size_t* si
 	uint64_t result_size = read_cells(result_pair + (address_cells_parent * CELL_SIZE), size_cells_parent);
 
 	while (true) {
-		uintptr_t grandparent_node = fdt_get_parent(parent_node);
-		if (!grandparent_node) {
+		fdt_node_t grandparent_node = fdt_get_parent(parent_node);
+		if (!grandparent_node.addr) {
 			return EINVAL;
 		}
 
 		// parent node is now root and it doesn't have any ranges (1:1 mapping)
-		if (grandparent_node == parent_node) {
+		if (grandparent_node.addr == parent_node.addr) {
 			break;
 		}
 

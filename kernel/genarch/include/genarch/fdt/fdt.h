@@ -51,6 +51,12 @@ typedef struct {
     uint8_t data[];
 } fdt_prop_t;
 
+// the implementation points this address to the name of the node
+// right after the FDT_BEGIN_NODE token
+typedef struct {
+	uintptr_t addr;
+} fdt_node_t;
+
 // All of the fields are Big Endian
 typedef struct {
     uint32_t magic;
@@ -96,7 +102,7 @@ errno_t fdt_dump(void);
  * EOVERFLOW if the path is longer than BUFFER_STRING_SIZE
  * ENOENT if there is no such node
  */
-errno_t fdt_find_node(const char* path, uintptr_t* out_node);
+errno_t fdt_find_node(const char* path, fdt_node_t* out_node);
 
 /**
  * @brief Get pointer to a property section
@@ -105,7 +111,7 @@ errno_t fdt_find_node(const char* path, uintptr_t* out_node);
  * @param prop_name Property name to find (string can be misaligned)
  * @return const fdt_prop_t* property
  */
-const fdt_prop_t* fdt_get_prop(uintptr_t node, const char* prop_name);
+const fdt_prop_t* fdt_get_prop(fdt_node_t node, const char* prop_name);
 
 /**
  * @brief Get the name of the property
@@ -142,7 +148,7 @@ errno_t fdt_retrieve_alias(const char* alias, char* out_path, size_t buffer_size
  * @return uintptr_t Pointer to the parent node, right after the token. 
  * 0 if invalid.
  */
-uintptr_t fdt_get_parent(uintptr_t node);
+fdt_node_t fdt_get_parent(fdt_node_t node);
 
 /**
  * @brief Retrieves #address-cells from the node.
@@ -153,7 +159,7 @@ uintptr_t fdt_get_parent(uintptr_t node);
  * DEFAULT_ADDRESS_CELLS if the is no such property (still valid fdt)
  * 0 if there is such property but it has a different size than uint32_t
  */
-uint32_t fdt_get_address_cells(const uintptr_t node);
+uint32_t fdt_get_address_cells(const fdt_node_t node);
 
 /**
  * @brief Retrieves #size-cells from the node.
@@ -164,7 +170,7 @@ uint32_t fdt_get_address_cells(const uintptr_t node);
  * DEFAULT_SIZE_CELLS if the is no such property (still valid fdt)
  * 0 if there is such property but it has a different size than uint32_t
  */
-uint32_t fdt_get_size_cells(const uintptr_t node);
+uint32_t fdt_get_size_cells(const fdt_node_t node);
 
 /**
  * @brief Get the translated CPU physical address and size of a reg entry.
@@ -181,7 +187,7 @@ uint32_t fdt_get_size_cells(const uintptr_t node);
  * ENOENT if reg, index, or a matching ranges entry is missing, 
  * EINVAL on invalid parameters or malformed FDT data.
  */
-errno_t fdt_get_reg(uintptr_t node, size_t index, uintptr_t* address, size_t* size);
+errno_t fdt_get_reg(fdt_node_t node, size_t index, uintptr_t* address, size_t* size);
 
 #endif
 

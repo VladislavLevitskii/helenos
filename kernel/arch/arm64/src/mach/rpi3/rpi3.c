@@ -57,8 +57,8 @@ static uintptr_t rpi3_miniuart_virt_base = 0;
 // } raspi;
 
 
-static uintptr_t get_aux_reg() {
-	uintptr_t node;
+static uintptr_t get_stdout_path_reg() {
+	fdt_node_t node;
 	errno_t err = fdt_find_node("/chosen", &node);
 	if (err != EOK) {
 		return 0;
@@ -119,7 +119,7 @@ static void rpi3_init(void)
 		return;
 	}
 	
-	uint32_t aux_reg = get_aux_reg();
+	uint32_t aux_reg = get_stdout_path_reg();
 	if (aux_reg == 0) {
 		return;
 	}
